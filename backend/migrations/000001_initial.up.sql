@@ -1,23 +1,6 @@
--- Config Manager - schema (pre-deploy)
---
--- This repository is pre-deployment, so we keep the database schema as a single file.
--- When deployments begin and schema changes need to be tracked across environments,
--- switch to a migration tool (e.g. golang-migrate) and a versioned migrations directory.
---
--- Identity model:
---   A logical config is identified by (namespace, path).
---   Each update creates an immutable config_versions row.
---   configs.latest_version_id points at the selected "latest" version.
---
--- Notes:
--- - This schema assumes Postgres 13+.
--- - We store both raw text (body_raw) and an optional parsed representation (body_json).
---   The API layer may choose to always populate body_json (including for YAML by converting to JSON).
--- - Soft delete (future): configs have deleted_at tombstones, but DELETE /configs hard-deletes for now
--- - Metadata: namespaces/configs have metadata JSONB for future extensibility
--- - Audit: config_versions stores request_id/user_agent/source_ip (optional)
-
-BEGIN;
+-- Config Manager - initial schema (versioned migration)
+-- Identity model: (namespace, path) identifies a config; config_versions are immutable.
+-- Postgres 13+. Source of truth: backend/migrations/; API runs these on startup.
 
 -- UUID generation
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -51,7 +34,6 @@ CREATE TABLE IF NOT EXISTS namespaces (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 
   CONSTRAINT namespaces_name_nonempty CHECK (char_length(trim(name)) > 0),
-  -- Only lowercase letters and underscore.
   CONSTRAINT namespaces_name_pattern CHECK (name ~ '^[a-z_]+$'),
 
   CONSTRAINT namespaces_name_unique UNIQUE (name)
@@ -80,16 +62,7 @@ CREATE TABLE IF NOT EXISTS configs (
 
   CONSTRAINT configs_namespace_nonempty CHECK (char_length(trim(namespace)) > 0),
   CONSTRAINT configs_path_nonempty CHECK (char_length(trim(path)) > 0),
-
-  -- namespace is a single segment (resembles a top-level folder)
   CONSTRAINT configs_namespace_no_slash CHECK (position('/' in namespace) = 0),
-
-  -- path resembles folders:
-  -- - no leading slash
-  -- - no trailing slash
-  -- - no empty segments ("//")
-  -- - no ".." segments (path traversal)
-  -- - no whitespace
   CONSTRAINT configs_path_no_leading_slash CHECK (path !~ '^/'),
   CONSTRAINT configs_path_no_trailing_slash CHECK (path !~ '/$'),
   CONSTRAINT configs_path_no_empty_segments CHECK (path !~ '//'),
@@ -186,10 +159,6 @@ CREATE INDEX IF NOT EXISTS configs_browse_active_idx
   ON configs (namespace, path)
   WHERE deleted_at IS NULL;
 
--- Helps `WHERE path LIKE 'prefix%'` queries when namespace is also filtered.
 CREATE INDEX IF NOT EXISTS configs_path_prefix_active_idx
   ON configs (namespace, path text_pattern_ops)
   WHERE deleted_at IS NULL;
-
-COMMIT;
-
